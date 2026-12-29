@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
 import { v4 as uuid } from "uuid";
 import { ChatMessage, ChatSessionState, GraphEvent, ToolLogEntry, MemoryHit, ChatServiceOptions, AgentRole } from "./types";
-import { McpClient } from "./mcpClient";
+import { API_KEY_SECRET, BrainClient } from "./brainClient";
 
 const SESSION_STATE_KEY = "codegeni.chat.session";
-const API_KEY_SECRET = "codegeni.apiKey";
+export const REMOTE_SCHEME = "codegeni-remote";
 
 interface BrainRequestBody {
   goal: string;
@@ -14,21 +14,42 @@ interface BrainRequestBody {
   history: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
+interface BrainResult {
+  summary: string;
+  events: GraphEvent[];
+  toolLogs: ToolLogEntry[];
+  memoryHits: MemoryHit[];
+  diffTargets: string[];
+  agents: AgentRole[];
+}
+
 export class ChatService {
   private session: ChatSessionState;
   private abortController?: AbortController;
   private readonly emitter = new vscode.EventEmitter<ChatSessionState>();
 
   public readonly onDidChangeSession = this.emitter.event;
-  private readonly mcpClient = new McpClient(this.context);
+  readonly brain: BrainClient;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.session = this.context.globalState.get<ChatSessionState>(SESSION_STATE_KEY) ?? {
+    this.brain = new BrainClient(context);
+    const saved = this.context.globalState.get<ChatSessionState>(SESSION_STATE_KEY);
+    this.session = saved ?? {
       messages: [],
       mode: vscode.workspace.getConfiguration("codegeni").get("chat.mode", "auto"),
       pinnedFiles: [],
       isStreaming: false,
       agentFilter: "all"
+    };
+    // A run interrupted by a window reload can never finish: mark it as such.
+    this.session = {
+      ...this.session,
+      isStreaming: false,
+      messages: this.session.messages.map((msg) =>
+        msg.status === "streaming" || msg.status === "pending"
+          ? { ...msg, status: "error", content: `${msg.content || ""}\n\n(Interrupted: VS Code was reloaded during this run.)`.trim() }
+          : msg
+      )
     };
   }
 
@@ -48,32 +69,47 @@ export class ChatService {
     this.emitter.fire(this.session);
   }
 
+  async clearHistory(): Promise<void> {
+    this.session = { ...this.session, messages: [], isStreaming: false };
+    await this.persist();
+    this.emitter.fire(this.session);
+  }
+
+  /** Re-broadcasts state, e.g. after settings change so the panel header refreshes. */
+  refresh(): void {
+    this.emitter.fire(this.session);
+  }
+
   async sendMessage(text: string, options: ChatServiceOptions): Promise<void> {
-    if (!text.trim()) {
+    if (!text.trim() || this.session.isStreaming) {
       return;
     }
 
     // With a cloud brain the code lives on the server: send the server-side
-    // project name/path instead of this machine's folder.
-    const remoteWorkspace = vscode.workspace.getConfiguration("codegeni").get<string>("remoteWorkspace", "").trim();
-    const workspaceRoot = remoteWorkspace || options.workspaceRoot?.fsPath;
+    // project name instead of this machine's folder.
+    const workspaceRoot = this.brain.remoteWorkspace || options.workspaceRoot?.fsPath;
     if (!workspaceRoot) {
-      vscode.window.showWarningMessage("CodeGeni: Open a workspace folder to chat with the agent.");
+      const choice = await vscode.window.showWarningMessage(
+        "CodeGeni: open a folder, or connect to a CodeGeni server and pick a project.",
+        "Connect to Server"
+      );
+      if (choice) {
+        await vscode.commands.executeCommand("codegeni.connect");
+      }
       return;
     }
 
-    const userMessage: ChatMessage = {
-      id: uuid(),
-      role: "user",
-      content: text,
-      createdAt: Date.now(),
-      status: "complete"
-    };
+    const history = this.session.messages
+      .filter((msg) => (msg.role === "user" || msg.role === "assistant") && msg.status === "complete" && msg.content)
+      .slice(-12)
+      .map((msg) => ({ role: msg.role as "user" | "assistant", content: msg.content }));
 
+    const userMessage: ChatMessage = { id: uuid(), role: "user", content: text, createdAt: Date.now(), status: "complete" };
+    const assistantId = uuid();
     const assistantMessage: ChatMessage = {
-      id: uuid(),
+      id: assistantId,
       role: "assistant",
-      content: "",
+      content: "Eshi is thinking…",
       createdAt: Date.now(),
       status: "streaming",
       events: [],
@@ -81,47 +117,35 @@ export class ChatService {
       memory: []
     };
 
-    this.session = {
-      ...this.session,
-      messages: [...this.session.messages, userMessage, assistantMessage],
-      isStreaming: true
-    };
+    this.session = { ...this.session, messages: [...this.session.messages, userMessage, assistantMessage], isStreaming: true };
     this.emitter.fire(this.session);
-
     await this.persist();
 
-    const history = this.session.messages
-      .filter((msg) => msg.id !== userMessage.id && msg.id !== assistantMessage.id)
-      .filter((msg) => (msg.role === "user" || msg.role === "assistant") && msg.status === "complete" && msg.content)
-      .slice(-12)
-      .map((msg) => ({ role: msg.role as "user" | "assistant", content: msg.content }));
-
-    const body: BrainRequestBody = {
-      goal: text,
-      workspaceRoot,
-      mode: this.session.mode,
-      stream: true,
-      history
-    };
-
+    const body: BrainRequestBody = { goal: text, workspaceRoot, mode: this.session.mode, stream: true, history };
     const controller = new AbortController();
     this.abortController = controller;
 
     try {
-      const response = await this.invokeBrain(body, controller.signal);
-      assistantMessage.status = "complete";
-      assistantMessage.content = response.summary;
-      assistantMessage.events = response.events;
-      assistantMessage.toolLogs = response.toolLogs;
-      assistantMessage.memory = response.memoryHits;
-      assistantMessage.diffTargets = response.diffTargets;
-      assistantMessage.agents = response.agents;
-      this.session = { ...this.session, isStreaming: false };
-      await this.persist();
-      this.emitter.fire(this.session);
+      const result = await this.invokeBrain(body, controller.signal, assistantId);
+      this.updateMessage(assistantId, {
+        status: "complete",
+        content: result.summary,
+        events: result.events,
+        toolLogs: result.toolLogs,
+        memory: result.memoryHits,
+        diffTargets: result.diffTargets,
+        agents: result.agents
+      });
     } catch (error) {
-      assistantMessage.status = "error";
-      assistantMessage.content = error instanceof Error ? error.message : String(error);
+      const aborted = controller.signal.aborted;
+      this.updateMessage(assistantId, {
+        status: aborted ? "complete" : "error",
+        content: aborted ? "Cancelled." : error instanceof Error ? error.message : String(error)
+      });
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = undefined;
+      }
       this.session = { ...this.session, isStreaming: false };
       await this.persist();
       this.emitter.fire(this.session);
@@ -130,9 +154,6 @@ export class ChatService {
 
   cancel(): void {
     this.abortController?.abort();
-    this.abortController = undefined;
-    this.session = { ...this.session, isStreaming: false };
-    this.emitter.fire(this.session);
   }
 
   async storeApiKey(value: string): Promise<void> {
@@ -143,68 +164,109 @@ export class ChatService {
     await this.context.secrets.delete(API_KEY_SECRET);
   }
 
-  async showDiff(relativePath: string, workspaceRoot?: vscode.Uri): Promise<void> {
-    const folder = workspaceRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!folder) {
-      vscode.window.showWarningMessage("CodeGeni: No workspace selected for diff.");
+  /** Opens a side-by-side diff of a file Eshi changed (server project or local folder). */
+  async showDiff(relativePath: string, localRoot?: vscode.Uri): Promise<void> {
+    if (!relativePath) {
       return;
     }
     try {
-      const result = await this.mcpClient.executeTool("git_diff", { path: relativePath }, folder.fsPath);
-      const diffContent = typeof result?.diff === "string" ? result.diff : "No diff returned.";
-      const left = vscode.Uri.joinPath(folder, relativePath);
-      const rightDoc = await vscode.workspace.openTextDocument({ content: diffContent, language: "diff" });
-      await vscode.commands.executeCommand("vscode.diff", left, rightDoc.uri, `CodeGeni diff: ${relativePath}`);
+      if (this.brain.isRemote) {
+        const workspace = this.brain.remoteWorkspace;
+        const query = `workspace=${encodeURIComponent(workspace)}`;
+        const left = vscode.Uri.from({ scheme: REMOTE_SCHEME, path: `/${relativePath}`, query: `${query}&rev=HEAD` });
+        const right = vscode.Uri.from({ scheme: REMOTE_SCHEME, path: `/${relativePath}`, query });
+        await vscode.commands.executeCommand("vscode.diff", left, right, `${relativePath} (${workspace} on server: HEAD ↔ now)`);
+        return;
+      }
+      const folder = localRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri;
+      if (!folder) {
+        return;
+      }
+      const target = vscode.Uri.joinPath(folder, relativePath);
+      // Built-in git diff against HEAD when the git extension is available.
+      const gitUri = target.with({ scheme: "git", query: JSON.stringify({ path: target.fsPath, ref: "HEAD" }) });
+      await vscode.commands.executeCommand("vscode.diff", gitUri, target, `${relativePath} (HEAD ↔ working tree)`);
     } catch (error) {
       vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
     }
   }
 
-  private async invokeBrain(body: BrainRequestBody, signal: AbortSignal): Promise<{
-    summary: string;
-    events: GraphEvent[];
-    toolLogs: ToolLogEntry[];
-    memoryHits: MemoryHit[];
-    diffTargets: string[];
-    agents: AgentRole[];
-  }> {
-    const config = vscode.workspace.getConfiguration("codegeni");
-    const brainUrl = config.get<string>("brainUrl", "http://localhost:4100");
-    const polling = config.get<number>("chat.streamPollingInterval", 250);
-    const apiKey = await this.context.secrets.get(API_KEY_SECRET);
-    const response = await fetch(`${brainUrl.replace(/\/$/, "")}/tasks`, {
-      method: "POST",
-      body: JSON.stringify(body),
-      headers: {
-        "content-type": "application/json",
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
-      },
-      signal
-    });
-
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Brain request failed: ${response.status} ${text}`);
+  /** Opens a file: from the server project (read-only) or the local folder. */
+  async openFile(relativePath: string): Promise<void> {
+    if (this.brain.isRemote) {
+      const uri = vscode.Uri.from({
+        scheme: REMOTE_SCHEME,
+        path: `/${relativePath}`,
+        query: `workspace=${encodeURIComponent(this.brain.remoteWorkspace)}`
+      });
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false });
+      return;
     }
-
-    if (response.body) {
-      return await this.consumeStream(response.body, polling);
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (folder) {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(folder.uri, relativePath));
+      await vscode.window.showTextDocument(doc, { preview: false });
     }
-
-    const payload = (await response.json()) as any;
-    return this.buildResultFromPayload(payload);
   }
 
-  private async consumeStream(body: ReadableStream<Uint8Array>, polling: number) {
+  private updateMessage(id: string, patch: Partial<ChatMessage>): void {
+    this.session = {
+      ...this.session,
+      messages: this.session.messages.map((msg) => (msg.id === id ? { ...msg, ...patch } : msg))
+    };
+  }
+
+  private async invokeBrain(body: BrainRequestBody, signal: AbortSignal, messageId: string): Promise<BrainResult> {
+    const response = await this.brain.request("/tasks", { method: "POST", body: JSON.stringify(body), signal });
+    if (!response.body) {
+      return this.buildResultFromPayload(await response.json());
+    }
+    return this.consumeStream(response.body, messageId);
+  }
+
+  /** Reads blank-line-separated JSON chunks; each carries new events/tool results and the current summary. */
+  private async consumeStream(body: ReadableStream<Uint8Array>, messageId: string): Promise<BrainResult> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    const timeline: GraphEvent[] = [];
-    const toolLogs: ToolLogEntry[] = [];
-    const memoryHits: MemoryHit[] = [];
-    const diffTargets: string[] = [];
-    let summary = "";
+    const acc: BrainResult = { summary: "", events: [], toolLogs: [], memoryHits: [], diffTargets: [], agents: [] };
     const agents = new Set<AgentRole>();
+
+    const absorb = (segment: string) => {
+      if (!segment.trim()) {
+        return;
+      }
+      let payload: any;
+      try {
+        payload = JSON.parse(segment);
+      } catch {
+        return;
+      }
+      if (typeof payload?.error === "string" && !payload.summary) {
+        throw new Error(payload.error);
+      }
+      const result = this.buildResultFromPayload(payload);
+      acc.summary = result.summary;
+      acc.events.push(...result.events);
+      acc.toolLogs.push(...result.toolLogs);
+      acc.memoryHits.push(...result.memoryHits);
+      for (const target of result.diffTargets) {
+        if (!acc.diffTargets.includes(target)) {
+          acc.diffTargets.push(target);
+        }
+      }
+      result.agents.forEach((agent) => agents.add(agent));
+      acc.agents = Array.from(agents);
+      this.updateMessage(messageId, {
+        content: acc.summary,
+        events: acc.events.slice(),
+        toolLogs: acc.toolLogs.slice(),
+        memory: acc.memoryHits.slice(),
+        diffTargets: acc.diffTargets.slice(),
+        agents: acc.agents.slice()
+      });
+      this.emitter.fire(this.session);
+    };
 
     while (true) {
       const { value, done } = await reader.read();
@@ -214,66 +276,22 @@ export class ChatService {
       buffer += decoder.decode(value, { stream: true });
       const segments = buffer.split("\n\n");
       buffer = segments.pop() ?? "";
-      for (const segment of segments) {
-        if (!segment.trim()) {
-          continue;
-        }
-        try {
-          const payload = JSON.parse(segment);
-          const result = this.buildResultFromPayload(payload);
-          summary = result.summary;
-          timeline.push(...result.events);
-          toolLogs.push(...result.toolLogs);
-          memoryHits.push(...result.memoryHits);
-          diffTargets.push(...result.diffTargets);
-          result.agents.forEach((agent) => agents.add(agent));
-          this.session = {
-            ...this.session,
-            messages: this.session.messages.map((msg) =>
-              msg.status === "streaming"
-                ? {
-                    ...msg,
-                    content: summary,
-                    events: timeline.slice(),
-                    toolLogs: toolLogs.slice(),
-                    memory: memoryHits.slice(),
-                    diffTargets: diffTargets.slice(),
-                    agents: Array.from(agents)
-                  }
-                : msg
-            )
-          };
-          this.emitter.fire(this.session);
-        } catch {
-          // ignore chunk parsing errors
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, polling));
+      segments.forEach(absorb);
     }
-
-    if (buffer.trim()) {
-      const payload = JSON.parse(buffer);
-      const result = this.buildResultFromPayload(payload);
-      summary = result.summary;
-      timeline.push(...result.events);
-      toolLogs.push(...result.toolLogs);
-      memoryHits.push(...result.memoryHits);
-      diffTargets.push(...result.diffTargets);
-      result.agents.forEach((agent) => agents.add(agent));
-    }
-
-    return { summary, events: timeline, toolLogs, memoryHits, diffTargets, agents: Array.from(agents) };
+    absorb(buffer + decoder.decode());
+    return acc;
   }
 
-  private buildResultFromPayload(payload: any) {
+  private buildResultFromPayload(payload: any): BrainResult {
     const events: GraphEvent[] = Array.isArray(payload?.events) ? payload.events : [];
-    const toolLogs: ToolLogEntry[] = this.extractToolLogs(payload?.artifacts);
-    const memoryHits: MemoryHit[] = this.extractMemoryHits(payload?.artifacts);
-    const diffTargets = this.extractDiffTargets(payload?.artifacts);
-    const summary = payload?.summary ?? this.formatSummary(payload);
-    const agents = this.deriveAgents(events);
-
-    return { summary, events, toolLogs, memoryHits, diffTargets, agents };
+    return {
+      summary: payload?.summary ?? this.formatSummary(payload),
+      events,
+      toolLogs: this.extractToolLogs(payload?.artifacts),
+      memoryHits: this.extractMemoryHits(payload?.artifacts),
+      diffTargets: this.extractDiffTargets(payload?.artifacts),
+      agents: this.deriveAgents(events)
+    };
   }
 
   private extractToolLogs(artifacts: any): ToolLogEntry[] {
@@ -310,7 +328,8 @@ export class ChatService {
     }
     const paths = new Set<string>();
     for (const entry of results) {
-      if (entry?.tool === "write_file" && typeof entry?.args?.path === "string") {
+      const ok = entry?.ok !== false;
+      if (ok && (entry?.tool === "write_file" || entry?.tool === "edit_file") && typeof entry?.args?.path === "string") {
         paths.add(entry.args.path);
       }
     }

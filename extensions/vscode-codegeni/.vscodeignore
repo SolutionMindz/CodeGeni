@@ -8,3 +8,4 @@ tsconfig.json
 *.vsix
 brand-logo-source.png
 logo-1024.png
+.vscode-test/

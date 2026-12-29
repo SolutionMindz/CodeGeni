@@ -65,6 +65,70 @@ Bun.serve({
       return json({ root: brain.workspacesRoot ?? null, workspaces: brain.listWorkspaces() });
     }
 
+    // Add a project to the server by cloning a git repository into the workspaces root.
+    if (request.method === "POST" && url.pathname === "/workspaces") {
+      try {
+        const body = z
+          .object({
+            name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, "use letters, digits, . _ -"),
+            gitUrl: z.string().regex(/^(https:\/\/|git@)[^\s]+$/, "use an https:// or git@ URL"),
+            branch: z.string().regex(/^[A-Za-z0-9._\/-]+$/).optional()
+          })
+          .parse(await request.json());
+        if (!brain.workspacesRoot) {
+          return json({ error: "Adding projects needs CODEGENI_WORKSPACES_ROOT on the server." }, 400);
+        }
+        if (brain.listWorkspaces().includes(body.name)) {
+          return json({ error: `Workspace "${body.name}" already exists.` }, 409);
+        }
+        const args = ["git", "clone", "--", body.gitUrl, `${brain.workspacesRoot}/${body.name}`];
+        if (body.branch) {
+          args.splice(2, 0, "--branch", body.branch);
+        }
+        const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe", env: { ...cleanEnv(), GIT_TERMINAL_PROMPT: "0" } });
+        const timer = setTimeout(() => proc.kill(), 300_000);
+        const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+        clearTimeout(timer);
+        if (code !== 0) {
+          return json({ error: `git clone failed: ${stderr.trim().slice(-500)}` }, 400);
+        }
+        return json({ ok: true, workspace: body.name, workspaces: brain.listWorkspaces() });
+      } catch (error) {
+        return json({ error: (error as Error).message }, 400);
+      }
+    }
+
+    // Changes in a workspace, so a remote client can review what Eshi did.
+    if (request.method === "GET" && url.pathname === "/diff") {
+      try {
+        const root = brain.resolveWorkspace(url.searchParams.get("workspace") ?? undefined);
+        const file = url.searchParams.get("path") ?? undefined;
+        if (file) {
+          const rel = safeRelative(file);
+          const modified = await readIfExists(`${root}/${rel}`);
+          const original = await gitShow(root, rel);
+          const diff = await git(root, ["diff", "--", rel]);
+          return json({ path: rel, original, modified, diff });
+        }
+        const status = await git(root, ["status", "--porcelain"]);
+        const diff = await git(root, ["diff"]);
+        return json({ status, diff });
+      } catch (error) {
+        return json({ error: (error as Error).message }, 400);
+      }
+    }
+
+    if (request.method === "GET" && url.pathname === "/file") {
+      try {
+        const root = brain.resolveWorkspace(url.searchParams.get("workspace") ?? undefined);
+        const rel = safeRelative(url.searchParams.get("path") ?? "");
+        const content = await readIfExists(`${root}/${rel}`);
+        return content === null ? json({ error: "not found" }, 404) : json({ path: rel, content });
+      } catch (error) {
+        return json({ error: (error as Error).message }, 400);
+      }
+    }
+
     if (request.method === "POST" && url.pathname === "/tasks") {
       let task: z.infer<typeof TaskSchema>;
       try {
@@ -149,3 +213,41 @@ console.log(
     ? `Agent: Eshi using ${brain.llm.config.model} at ${brain.llm.config.baseUrl}`
     : "Agent: fixed LangGraph pipeline (set CODEGENI_LLM_BASE_URL to enable Eshi)"
 );
+
+function cleanEnv(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined && !/^CODEGENI_(LLM_|BRAIN_TOKEN$)/.test(entry[0])
+    )
+  );
+}
+
+function safeRelative(file: string): string {
+  const normalized = file.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalized || normalized.split("/").includes("..")) {
+    throw new Error(`Invalid path: ${file}`);
+  }
+  return normalized;
+}
+
+async function readIfExists(absolute: string): Promise<string | null> {
+  const file = Bun.file(absolute);
+  if (!(await file.exists())) {
+    return null;
+  }
+  if (file.size > 2_000_000) {
+    throw new Error("File too large to transfer (over 2 MB)");
+  }
+  return file.text();
+}
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", env: cleanEnv() });
+  const [out, , code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return code === 0 ? out : "";
+}
+
+/** File content at HEAD, or "" for new/untracked files and non-git folders. */
+async function gitShow(cwd: string, rel: string): Promise<string> {
+  return git(cwd, ["show", `HEAD:${rel}`]);
+}
