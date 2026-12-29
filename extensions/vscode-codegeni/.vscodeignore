@@ -1,0 +1,10 @@
+src/**
+dist/test/**
+test-fixtures/**
+**/*.map
+**/*.py
+**/*.sh
+tsconfig.json
+*.vsix
+brand-logo-source.png
+logo-1024.png

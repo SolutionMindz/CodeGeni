@@ -10,6 +10,8 @@ interface BrainRequestBody {
   goal: string;
   workspaceRoot: string;
   mode: "auto" | "manual";
+  stream: boolean;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
 export class ChatService {
@@ -85,10 +87,18 @@ export class ChatService {
 
     await this.persist();
 
+    const history = this.session.messages
+      .filter((msg) => msg.id !== userMessage.id && msg.id !== assistantMessage.id)
+      .filter((msg) => (msg.role === "user" || msg.role === "assistant") && msg.status === "complete" && msg.content)
+      .slice(-12)
+      .map((msg) => ({ role: msg.role as "user" | "assistant", content: msg.content }));
+
     const body: BrainRequestBody = {
       goal: text,
       workspaceRoot,
-      mode: this.session.mode
+      mode: this.session.mode,
+      stream: true,
+      history
     };
 
     const controller = new AbortController();
@@ -174,7 +184,7 @@ export class ChatService {
       throw new Error(`Brain request failed: ${response.status} ${text}`);
     }
 
-    if (response.body && response.body.getReader) {
+    if (response.body) {
       return await this.consumeStream(response.body, polling);
     }
 

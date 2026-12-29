@@ -34,7 +34,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     if (!this.view) {
       return;
     }
-    this.view.webview.postMessage({ type: "session:update", payload: state }).catch(() => undefined);
+    void Promise.resolve(this.view.webview.postMessage({ type: "session:update", payload: state })).catch(() => undefined);
   }
 
   private async onMessage(message: any) {

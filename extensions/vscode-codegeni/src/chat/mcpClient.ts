@@ -22,7 +22,7 @@ export class McpClient {
       throw new Error(`Tool ${toolName} failed: ${response.status}`);
     }
 
-    const payload = await response.json();
+    const payload = (await response.json()) as { result?: unknown };
     return payload.result ?? payload;
   }
 }

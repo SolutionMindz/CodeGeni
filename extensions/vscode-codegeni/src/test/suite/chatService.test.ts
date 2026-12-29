@@ -62,8 +62,9 @@ function createMockContext(): Partial<vscode.ExtensionContext> {
       get: (key: string, defaultValue?: any) => store.get(key) ?? defaultValue,
       update: async (key: string, value: any) => {
         store.set(key, value);
-      }
-    } as unknown as vscode.Memento,
+      },
+      setKeysForSync: () => undefined
+    } as unknown as vscode.ExtensionContext["globalState"],
     secrets: {
       store: async () => undefined,
       get: async () => undefined,

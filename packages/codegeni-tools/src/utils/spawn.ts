@@ -25,7 +25,11 @@ export async function runProcess(
     ? ensureWorkspacePrefix(context.workspaceRoot, cwd)
     : context.workspaceRoot;
 
-  const finalEnv = { ...process.env, ...context.env, ...env };
+  // Never hand LLM credentials to commands the agent runs.
+  const baseEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("CODEGENI_LLM_"))
+  );
+  const finalEnv = { ...baseEnv, ...context.env, ...env };
   const start = performance.now();
 
   const subProcess = Bun.spawn(args, {

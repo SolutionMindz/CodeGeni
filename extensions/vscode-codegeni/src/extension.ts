@@ -32,7 +32,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
   vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration("codegeni.chat.mode")) {
-      const mode = vscode.workspace.getConfiguration("codegeni").get("chat.mode", "auto");
+      const mode = vscode.workspace.getConfiguration("codegeni").get<string>("chat.mode", "auto");
       chatService.setMode(mode === "manual" ? "manual" : "auto");
     }
   });

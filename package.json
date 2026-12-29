@@ -7,7 +7,10 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "bun run build:tools && bun run build:memory && bun run build:intelligence && bun run build:langgraph && bun run build:sandbox && bun run build:brain && bun run build:mcp",
+    "eshi": "bun packages/codegeni-brain/src/cli.ts",
+    "brain": "bun packages/codegeni-brain/src/server.ts",
+    "mcp": "bun packages/codegeni-mcp/src/server.ts",
+    "build": "bun run build:sandbox && bun run build:memory && bun run build:intelligence && bun run build:tools && bun run build:langgraph && bun run build:brain && bun run build:mcp",
     "build:tools": "cd packages/codegeni-tools && bun run build",
     "build:memory": "cd packages/codegeni-memory && bun run build",
     "build:intelligence": "cd packages/codegeni-intelligence && bun run build",
@@ -17,7 +20,9 @@
     "build:mcp": "cd packages/codegeni-mcp && bun run build",
     "lint": "bun run --filter ./packages/**/* lint",
     "test:e2e": "playwright test",
-    "test:e2e:headed": "playwright test --headed"
+    "test:e2e:headed": "playwright test --headed",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "bun test packages"
   },
   "devDependencies": {
     "@playwright/test": "^1.54.2",

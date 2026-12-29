@@ -1,9 +1,11 @@
-export { ToolRegistry, ToolDefinition, ToolContext, ToolError, ToolPermission } from "./base";
+export { ToolRegistry, ToolError } from "./base";
+export type { ToolDefinition, ToolContext, ToolPermission } from "./base";
 export type { ToolLogEvent } from "./base";
 
 import { ToolRegistry } from "./base";
 import { readFileTool } from "./tools/fs/read-file";
 import { writeFileTool } from "./tools/fs/write-file";
+import { editFileTool } from "./tools/fs/edit-file";
 import { listDirectoryTool } from "./tools/fs/list-directory";
 import { searchFilesTool } from "./tools/fs/search-files";
 import { runShellTool } from "./tools/exec/run-shell";
@@ -22,6 +24,7 @@ export function createCodegeniToolRegistry(): ToolRegistry {
   [
     readFileTool,
     writeFileTool,
+    editFileTool,
     listDirectoryTool,
     searchFilesTool,
     runShellTool,

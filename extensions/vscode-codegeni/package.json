@@ -99,7 +99,7 @@
         },
         "codegeni.chat.streamPollingInterval": {
           "type": "number",
-          "default": 250,
+          "default": 50,
           "description": "Polling fallback interval (ms) when streaming is not available."
         }
       }
