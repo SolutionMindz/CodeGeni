@@ -155,14 +155,14 @@ cd /var/www/html/codegeni.solutionmindz.com
 cp .env.example .env    # LLM settings, plus:
 echo "CODEGENI_BRAIN_TOKEN=$(openssl rand -hex 32)" >> .env
 mkdir -p workspaces && git clone <your project> workspaces/my-app
-docker compose -f deploy/docker-compose.server.yml up -d --build
+docker compose -f deploy/docker-compose.server.yml up -d --build   # later updates: sh deploy/update.sh
 ```
 
 Route the hostname in nginx with [deploy/nginx-codegeni.solutionmindz.conf](deploy/nginx-codegeni.solutionmindz.conf) and add it to the Cloudflare tunnel (→ `http://nginx:80`).
 
 - The brain refuses to listen beyond localhost unless `CODEGENI_BRAIN_TOKEN` is set; every request except a bare `/health` needs `Authorization: Bearer <token>`.
 - `CODEGENI_WORKSPACES_ROOT` (set to `/workspaces` in the container) confines Eshi: clients send a project name (`"my-app"`), and paths outside the root are rejected. `GET /workspaces` lists them.
-- VS Code: set `codegeni.brainUrl` to `https://codegeni.solutionmindz.com`, `codegeni.remoteWorkspace` to the project name, and paste the token into the API Key field of the CodeGeni chat panel.
+- VS Code: run **CodeGeni: Connect to Server** (or click **Connect…** in the Eshi Chat panel), enter `https://codegeni.solutionmindz.com`, paste the token, and pick or add a project. The token is kept in VS Code's secret storage.
 - Terminal on the server: `docker exec -it codegeni bun run eshi --dir my-app`.
 
 ### Tools and safety
