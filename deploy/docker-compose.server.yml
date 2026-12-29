@@ -1,0 +1,34 @@
+# Server deployment: brain + Eshi behind the shared Infra nginx on the "web" network.
+#   cd /var/www/html/codegeni.solutionmindz.com
+#   docker compose -f deploy/docker-compose.server.yml up -d --build
+# No ports are published: nginx reaches it as http://codegeni:4100.
+services:
+  codegeni:
+    build:
+      context: ..
+      dockerfile: Dockerfile.brain
+    image: codegeni-brain:latest
+    container_name: codegeni
+    restart: unless-stopped
+    init: true
+    env_file: ../.env            # CODEGENI_LLM_* and CODEGENI_BRAIN_TOKEN
+    volumes:
+      - ../workspaces:/workspaces  # projects Eshi may work on: one folder each
+    networks:
+      - web
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 4g
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  web:
+    name: web
+    external: true

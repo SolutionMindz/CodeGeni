@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { z } from "zod";
 import { loadEnvFile } from "./env";
 
@@ -7,6 +8,29 @@ const { CodegeniBrain } = await import("./brain");
 const brain = new CodegeniBrain({ workspaceRoot: process.env.CODEGENI_WORKSPACE ?? process.cwd() });
 const port = Number(process.env.CODEGENI_BRAIN_PORT ?? 4100);
 const hostname = process.env.CODEGENI_BRAIN_HOST ?? "127.0.0.1";
+const token = process.env.CODEGENI_BRAIN_TOKEN?.trim() || undefined;
+const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(hostname);
+
+if (!token && !isLoopback) {
+  // Eshi can edit files and run commands: never expose it without auth.
+  console.error(`Refusing to listen on ${hostname} without CODEGENI_BRAIN_TOKEN. Set a long random token.`);
+  process.exit(1);
+}
+if (token && token.length < 24) {
+  console.error("CODEGENI_BRAIN_TOKEN must be at least 24 characters.");
+  process.exit(1);
+}
+
+function authorized(request: Request): boolean {
+  if (!token) {
+    return true;
+  }
+  const header = request.headers.get("authorization") ?? "";
+  const presented = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const a = Buffer.from(presented);
+  const b = Buffer.from(token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 const TaskSchema = z.object({
   goal: z.string().min(1),
@@ -28,13 +52,24 @@ Bun.serve({
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return json({ status: "ok", agent: brain.eshi ? "eshi" : "langgraph", llm: await brain.llmStatus() });
+      const base = { status: "ok", agent: brain.eshi ? "eshi" : "langgraph", auth: Boolean(token) };
+      // LLM details only for authenticated callers.
+      return json(authorized(request) ? { ...base, llm: await brain.llmStatus() } : base);
+    }
+
+    if (!authorized(request)) {
+      return json({ error: "Unauthorized: send Authorization: Bearer <CODEGENI_BRAIN_TOKEN>" }, 401);
+    }
+
+    if (request.method === "GET" && url.pathname === "/workspaces") {
+      return json({ root: brain.workspacesRoot ?? null, workspaces: brain.listWorkspaces() });
     }
 
     if (request.method === "POST" && url.pathname === "/tasks") {
       let task: z.infer<typeof TaskSchema>;
       try {
         task = TaskSchema.parse(await request.json());
+        task.workspaceRoot = brain.resolveWorkspace(task.workspaceRoot);
       } catch (error) {
         return json({ error: (error as Error).message }, 400);
       }
@@ -61,6 +96,9 @@ Bun.serve({
             }
           };
           let status = "Eshi is thinking…";
+          // Proxies such as Cloudflare drop responses that are silent for ~100s;
+          // a single LLM step can take longer, so send a heartbeat chunk.
+          const heartbeat = setInterval(() => send({ summary: status, events: [], artifacts: { toolResults: [] } }), 15_000);
           try {
             const result = await brain.handleTask(task, {
               signal: request.signal,
@@ -79,6 +117,8 @@ Bun.serve({
             send({ summary, events: [], artifacts: { toolResults: [] }, done: true });
           } catch (error) {
             send({ summary: `Error: ${(error as Error).message}`, events: [], done: true });
+          } finally {
+            clearInterval(heartbeat);
           }
           controller.close();
         }
@@ -97,7 +137,10 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-console.log(`CodeGeni Brain listening on http://${hostname}:${port}`);
+console.log(`CodeGeni Brain listening on http://${hostname}:${port}${token ? " (token auth on)" : ""}`);
+if (brain.workspacesRoot) {
+  console.log(`Workspaces confined to ${brain.workspacesRoot}`);
+}
 if (envFile) {
   console.log(`Loaded settings from ${envFile}`);
 }

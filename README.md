@@ -144,6 +144,27 @@ curl -s localhost:4100/health   # shows whether the LLM is reachable
 
 Install the extension (`extensions/vscode-codegeni`, see [INSTALL_EXTENSION.md](INSTALL_EXTENSION.md)), open a project folder, and open the CodeGeni chat. The extension streams Eshi's progress and sends the earlier conversation so follow-ups work. `codegeni.chat.mode`: `auto` lets Eshi edit files and run commands; `manual` keeps it read-only.
 
+### 4. Run it on a server (cloud brain)
+
+The brain runs in Docker behind the server's nginx; code lives on the server under `workspaces/` (one folder per project).
+
+```bash
+# on the server
+git clone -b feat/eshi-llm-agent https://github.com/SolutionMindz/CodeGeni.git /var/www/html/codegeni.solutionmindz.com
+cd /var/www/html/codegeni.solutionmindz.com
+cp .env.example .env    # LLM settings, plus:
+echo "CODEGENI_BRAIN_TOKEN=$(openssl rand -hex 32)" >> .env
+mkdir -p workspaces && git clone <your project> workspaces/my-app
+docker compose -f deploy/docker-compose.server.yml up -d --build
+```
+
+Route the hostname in nginx with [deploy/nginx-codegeni.solutionmindz.conf](deploy/nginx-codegeni.solutionmindz.conf) and add it to the Cloudflare tunnel (→ `http://nginx:80`).
+
+- The brain refuses to listen beyond localhost unless `CODEGENI_BRAIN_TOKEN` is set; every request except a bare `/health` needs `Authorization: Bearer <token>`.
+- `CODEGENI_WORKSPACES_ROOT` (set to `/workspaces` in the container) confines Eshi: clients send a project name (`"my-app"`), and paths outside the root are rejected. `GET /workspaces` lists them.
+- VS Code: set `codegeni.brainUrl` to `https://codegeni.solutionmindz.com`, `codegeni.remoteWorkspace` to the project name, and paste the token into the API Key field of the CodeGeni chat panel.
+- Terminal on the server: `docker exec -it codegeni bun run eshi --dir my-app`.
+
 ### Tools and safety
 
 Eshi can use `list_directory`, `search_files`, `read_file`, `find_symbol`, `git_status`, `git_diff`, `codegeni_scan`, and in auto mode `edit_file`, `write_file` and `run_shell`. File paths are confined to the workspace. Commands run without a sandbox, as your user, in the workspace; a guard blocks `sudo`, `git push`, `git reset --hard`, `rm -rf /`/`~` and similar, and `CODEGENI_LLM_*` variables are removed from the environment of every command so the agent cannot read the credentials. Review changes with `git diff` before committing; Eshi never commits or pushes.

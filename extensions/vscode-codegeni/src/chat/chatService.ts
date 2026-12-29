@@ -53,7 +53,10 @@ export class ChatService {
       return;
     }
 
-    const workspaceRoot = options.workspaceRoot?.fsPath;
+    // With a cloud brain the code lives on the server: send the server-side
+    // project name/path instead of this machine's folder.
+    const remoteWorkspace = vscode.workspace.getConfiguration("codegeni").get<string>("remoteWorkspace", "").trim();
+    const workspaceRoot = remoteWorkspace || options.workspaceRoot?.fsPath;
     if (!workspaceRoot) {
       vscode.window.showWarningMessage("CodeGeni: Open a workspace folder to chat with the agent.");
       return;

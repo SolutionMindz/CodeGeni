@@ -32,9 +32,14 @@ for (let i = 0; i < argv.length; i++) {
     goalParts.push(arg);
   }
 }
-workspace = path.resolve(workspace);
-
-const brain = new CodegeniBrain({ workspaceRoot: workspace });
+const brain = new CodegeniBrain();
+try {
+  // On a server (CODEGENI_WORKSPACES_ROOT set) --dir takes a project name, e.g. --dir my-app.
+  workspace = brain.workspacesRoot ? brain.resolveWorkspace(workspace) : path.resolve(workspace);
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
 if (!brain.eshi) {
   console.error("Eshi needs an LLM. Set CODEGENI_LLM_BASE_URL (see .env.example).");
   process.exit(1);
@@ -54,7 +59,7 @@ async function runTask(goal: string): Promise<void> {
   const started = Date.now();
   try {
     const result = await brain.handleTask(
-      { goal, mode, history },
+      { goal, mode, history, workspaceRoot: workspace },
       {
         signal: controller.signal,
         onEvent: (event) => {

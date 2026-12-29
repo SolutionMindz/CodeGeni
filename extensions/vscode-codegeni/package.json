@@ -81,7 +81,7 @@
         "codegeni.brainUrl": {
           "type": "string",
           "default": "http://localhost:4100",
-          "description": "Base URL for the local CodeGeni brain service."
+          "description": "Base URL of the CodeGeni brain: http://localhost:4100 locally, or your server, e.g. https://codegeni.solutionmindz.com. For a server, paste its access token into the API Key field in the CodeGeni chat panel."
         },
         "codegeni.mcpUrl": {
           "type": "string",
@@ -101,6 +101,11 @@
           "type": "number",
           "default": 50,
           "description": "Polling fallback interval (ms) when streaming is not available."
+        },
+        "codegeni.remoteWorkspace": {
+          "type": "string",
+          "default": "",
+          "description": "When using a cloud brain: the project folder name on the server (under its workspaces directory), e.g. \"my-app\". Leave empty to use the local workspace folder."
         }
       }
     }
