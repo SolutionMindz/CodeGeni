@@ -5,3 +5,6 @@ export * from "./nodes/memory-node";
 export * from "./nodes/codeintel-node";
 export * from "./nodes/tool-node";
 export * from "./nodes/sandbox-node";
+export * from "./llm/client";
+export * from "./agent/eshi-agent";
+export * from "./agent/eshi-tools";

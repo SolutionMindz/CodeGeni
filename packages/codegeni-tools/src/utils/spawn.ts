@@ -25,7 +25,11 @@ export async function runProcess(
     ? ensureWorkspacePrefix(context.workspaceRoot, cwd)
     : context.workspaceRoot;
 
-  const finalEnv = { ...process.env, ...context.env, ...env };
+  // Never hand LLM credentials or the brain's access token to commands the agent runs.
+  const baseEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^CODEGENI_(LLM_|BRAIN_TOKEN$)/.test(key))
+  );
+  const finalEnv = { ...baseEnv, ...context.env, ...env };
   const start = performance.now();
 
   const subProcess = Bun.spawn(args, {

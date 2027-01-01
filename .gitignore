@@ -19,3 +19,8 @@ test-results/
 
 # VS Code
 .vscode/
+*.tsbuildinfo
+
+# Server-side projects for Eshi
+workspaces/
+extensions/vscode-codegeni/.vscode-test/

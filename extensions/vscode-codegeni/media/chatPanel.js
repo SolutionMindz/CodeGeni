@@ -1,87 +1,104 @@
 (function () {
   const vscode = acquireVsCodeApi();
-  const state = {
-    messages: [],
-    timeline: [],
-    toolLogs: [],
-    context: [],
-    diffTargets: [],
-    mode: "auto",
-    isStreaming: false,
-    agentFilter: "all"
-  };
+  const $ = (id) => document.getElementById(id);
 
-  const chatEl = document.getElementById("chat");
-  const promptEl = document.getElementById("prompt");
-  const sendBtn = document.getElementById("send");
-  const cancelBtn = document.getElementById("cancel");
-  const modeSelect = document.getElementById("modeSelect");
-  const timelineList = document.getElementById("timelineList");
-  const toolLogEntries = document.getElementById("toolLogEntries");
-  const contextEntries = document.getElementById("contextEntries");
-  const storeKeyBtn = document.getElementById("storeKey");
-  const clearKeyBtn = document.getElementById("clearKey");
-  const apiKeyInput = document.getElementById("apiKey");
-  const agentFilterContainer = document.getElementById("agentFilters");
-  const memoryChart = document.getElementById("memoryChart");
-  const memoryCtx = memoryChart.getContext ? memoryChart.getContext("2d") : null;
+  const chatEl = $("chat");
+  const emptyEl = $("empty");
+  const promptEl = $("prompt");
+  const sendBtn = $("send");
+  const cancelBtn = $("cancel");
+  const clearBtn = $("clear");
+  const modeSelect = $("modeSelect");
+  const statusEl = $("status");
+  const statusText = $("statusText");
+  const connectBtn = $("connect");
+  const projectBtn = $("project");
+  const timelineList = $("timelineList");
+  const toolLogEntries = $("toolLogEntries");
 
-  function renderMessages() {
-    chatEl.innerHTML = "";
-    state.messages.forEach((message) => {
-      const container = document.createElement("div");
-      container.className = `message ${message.role}`;
+  let isStreaming = false;
+
+  // Restore an unsent draft across panel reloads.
+  const saved = vscode.getState() || {};
+  if (saved.draft) promptEl.value = saved.draft;
+  promptEl.addEventListener("input", () => vscode.setState({ ...(vscode.getState() || {}), draft: promptEl.value }));
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+
+  /** Minimal, safe Markdown: fenced code, inline code, bold. Everything is escaped first. */
+  function renderMarkdown(text) {
+    const parts = String(text || "").split(/```/);
+    return parts
+      .map((part, i) => {
+        if (i % 2 === 1) {
+          const body = part.replace(/^[\w+-]*\n/, "");
+          return `<pre><code>${escapeHtml(body.replace(/\n$/, ""))}</code></pre>`;
+        }
+        return escapeHtml(part)
+          .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+          .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+      })
+      .join("");
+  }
+
+  function renderMessages(messages) {
+    chatEl.querySelectorAll(".message").forEach((el) => el.remove());
+    emptyEl.style.display = messages.length ? "none" : "block";
+    messages.forEach((message) => {
+      const box = document.createElement("div");
+      box.className = `message ${message.role}${message.status === "error" ? " error" : ""}`;
 
       const meta = document.createElement("div");
       meta.className = "meta";
-      meta.textContent = `${message.role.toUpperCase()} • ${new Date(message.createdAt).toLocaleTimeString()} • ${message.status}`;
-      container.appendChild(meta);
-
-      const chipRow = document.createElement("div");
-      chipRow.className = "agent-chips";
-      (message.agents ?? ["assistant"]).forEach((agent) => {
-        const chip = document.createElement("span");
-        chip.className = "chip";
-        chip.textContent = agent;
-        chipRow.appendChild(chip);
-      });
-      container.appendChild(chipRow);
+      const who = message.role === "user" ? "You" : "Eshi";
+      const state = message.status === "streaming" ? " • working…" : message.status === "error" ? " • error" : "";
+      meta.textContent = `${who} • ${new Date(message.createdAt).toLocaleTimeString()}${state}`;
+      box.appendChild(meta);
 
       const content = document.createElement("div");
       content.className = "content";
-      content.textContent = message.content;
-      container.appendChild(content);
+      content.innerHTML = renderMarkdown(message.content);
+      box.appendChild(content);
 
-      if (message.diffTargets && message.diffTargets.length) {
-        const list = document.createElement("div");
-        list.textContent = "Pending diffs:";
-        message.diffTargets.forEach((path) => {
-          const btn = document.createElement("button");
-          btn.textContent = path;
-          btn.addEventListener("click", () => vscode.postMessage({ type: "chat:openDiff", path }));
-          list.appendChild(btn);
-        });
-        container.appendChild(list);
+      if (message.role === "assistant" && message.status === "streaming" && message.events && message.events.length) {
+        const steps = document.createElement("div");
+        steps.className = "steps";
+        steps.textContent = message.events
+          .filter((e) => e.stage === "tool" || e.stage === "error")
+          .slice(-4)
+          .map((e) => (e.stage === "error" ? "✗ " : "⚙ ") + e.message)
+          .join("\n");
+        box.appendChild(steps);
       }
 
-      chatEl.appendChild(container);
+      if (message.diffTargets && message.diffTargets.length) {
+        const files = document.createElement("div");
+        files.className = "files";
+        const label = document.createElement("span");
+        label.textContent = "Changed:";
+        files.appendChild(label);
+        message.diffTargets.forEach((path) => {
+          const btn = document.createElement("button");
+          btn.className = "secondary";
+          btn.textContent = path;
+          btn.title = "Show diff";
+          btn.addEventListener("click", () => vscode.postMessage({ type: "chat:openDiff", path }));
+          files.appendChild(btn);
+        });
+        box.appendChild(files);
+      }
+      chatEl.appendChild(box);
     });
     chatEl.scrollTop = chatEl.scrollHeight;
   }
 
   function renderTimeline(events) {
     timelineList.innerHTML = "";
-    const filtered = events.filter((event) => shouldDisplayEvent(event));
-    filtered.forEach((event) => {
+    events.forEach((event) => {
       const item = document.createElement("li");
-      const title = document.createElement("strong");
-      title.textContent = `[${event.stage}] ${event.message}`;
-      item.appendChild(title);
-      if (event.details) {
-        const pre = document.createElement("pre");
-        pre.textContent = JSON.stringify(event.details, null, 2);
-        item.appendChild(pre);
-      }
+      item.textContent = `[${event.stage}] ${event.message}`;
       timelineList.appendChild(item);
     });
   }
@@ -89,151 +106,68 @@
   function renderToolLogs(logs) {
     toolLogEntries.innerHTML = "";
     logs.forEach((log) => {
-      const wrapper = document.createElement("div");
-      wrapper.className = "tool-log";
       const title = document.createElement("div");
-      title.innerHTML = `<span class="tag">${log.tool}</span> exit=${log.exitCode ?? "?"}`;
-      wrapper.appendChild(title);
-      const pre = document.createElement("pre");
-      pre.textContent = JSON.stringify(log.args, null, 2);
-      wrapper.appendChild(pre);
-      if (log.stdout) {
-        const stdout = document.createElement("pre");
-        stdout.textContent = log.stdout;
-        wrapper.appendChild(stdout);
-      }
-      if (log.stderr) {
-        const stderr = document.createElement("pre");
-        stderr.textContent = log.stderr;
-        wrapper.appendChild(stderr);
-      }
-      toolLogEntries.appendChild(wrapper);
-    });
-  }
-
-  function renderContext(memoryHits) {
-    contextEntries.innerHTML = "";
-    renderMemoryChart(memoryHits);
-    memoryHits.forEach((hit) => {
-      const container = document.createElement("div");
-      container.className = "context-hit";
-      const line = document.createElement("div");
-      line.textContent = `${hit.filePath} (${(hit.score * 100).toFixed(1)}%)`;
-      container.appendChild(line);
-      if (hit.chunk) {
+      const args = log.args && (log.args.path || log.args.command || log.args.pattern || log.args.file);
+      title.textContent = `${log.tool}${args ? " " + String(args).split("\n")[0] : ""}  (exit ${log.exitCode ?? "?"})`;
+      toolLogEntries.appendChild(title);
+      if (log.stdout || log.stderr) {
         const pre = document.createElement("pre");
-        pre.textContent = hit.chunk;
-        container.appendChild(pre);
+        pre.textContent = [log.stdout, log.stderr].filter(Boolean).join("\n").slice(0, 4000);
+        toolLogEntries.appendChild(pre);
       }
-      const openBtn = document.createElement("button");
-      openBtn.textContent = "Open";
-      openBtn.addEventListener("click", () => vscode.postMessage({ type: "chat:openFile", path: hit.filePath }));
-      container.appendChild(openBtn);
-      contextEntries.appendChild(container);
     });
   }
 
-  sendBtn.addEventListener("click", () => {
+  function renderStatus(s) {
+    statusEl.className = s.state;
+    const where = s.remote ? `${s.brainUrl.replace(/^https?:\/\//, "")}` : s.brainUrl.includes("localhost") ? "local brain" : s.brainUrl;
+    const project = s.project ? ` · ${s.remote ? "project" : "folder"} ${s.project}` : "";
+    const model = s.model ? ` · ${s.model}` : "";
+    const label = s.state === "checking" ? "Checking…" : s.state === "connected" ? "Connected" : "Not ready";
+    statusText.innerHTML = `${escapeHtml(label)} — ${escapeHtml(where + project + model)}` +
+      (s.error ? `<span class="err">${escapeHtml(s.error)}</span>` : "");
+    connectBtn.textContent = s.state === "connected" ? "Server…" : "Connect…";
+    projectBtn.style.display = s.remote ? "inline-block" : "none";
+  }
+
+  function send() {
     const text = promptEl.value.trim();
-    if (!text) {
-      return;
-    }
+    if (!text || isStreaming) return;
     vscode.postMessage({ type: "chat:send", text });
     promptEl.value = "";
-  });
+    vscode.setState({ ...(vscode.getState() || {}), draft: "" });
+  }
 
-  cancelBtn.addEventListener("click", () => {
-    vscode.postMessage({ type: "chat:cancel" });
-  });
-
-  modeSelect.addEventListener("change", () => {
-    vscode.postMessage({ type: "chat:mode", mode: modeSelect.value });
-  });
-
-  storeKeyBtn.addEventListener("click", () => {
-    vscode.postMessage({ type: "chat:storeToken", token: apiKeyInput.value });
-    apiKeyInput.value = "";
-  });
-
-  clearKeyBtn.addEventListener("click", () => {
-    vscode.postMessage({ type: "chat:logout" });
-  });
-
-  agentFilterContainer.addEventListener("click", (event) => {
-    const target = event.target;
-    if (target instanceof HTMLButtonElement && target.dataset.agent) {
-      const agent = target.dataset.agent;
-      state.agentFilter = agent;
-      vscode.postMessage({ type: "chat:agentFilter", agent });
-      Array.from(agentFilterContainer.querySelectorAll(".agent-filter")).forEach((btn) =>
-        btn.classList.toggle("selected", btn === target)
-      );
-      renderTimeline(state.timeline);
+  sendBtn.addEventListener("click", send);
+  promptEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      send();
     }
   });
+  cancelBtn.addEventListener("click", () => vscode.postMessage({ type: "chat:cancel" }));
+  clearBtn.addEventListener("click", () => vscode.postMessage({ type: "chat:clear" }));
+  modeSelect.addEventListener("change", () => vscode.postMessage({ type: "chat:mode", mode: modeSelect.value }));
+  connectBtn.addEventListener("click", () => vscode.postMessage({ type: "chat:connect" }));
+  projectBtn.addEventListener("click", () => vscode.postMessage({ type: "chat:selectProject" }));
+  statusText.addEventListener("click", () => vscode.postMessage({ type: "chat:refreshStatus" }));
 
   window.addEventListener("message", (event) => {
-    const { type, payload } = event.data;
+    const { type, payload } = event.data || {};
     if (type === "session:update") {
-      state.messages = payload.messages ?? [];
-      state.mode = payload.mode ?? "auto";
-      state.isStreaming = payload.isStreaming;
-      state.agentFilter = payload.agentFilter ?? state.agentFilter ?? "all";
-      modeSelect.value = state.mode;
-      renderMessages();
-      const streamingMsg = state.messages.find((msg) => msg.status === "streaming");
-      state.timeline = (streamingMsg?.events ?? state.messages.at(-1)?.events) ?? [];
-      state.toolLogs = (streamingMsg?.toolLogs ?? state.messages.at(-1)?.toolLogs) ?? [];
-      state.context = (streamingMsg?.memory ?? state.messages.at(-1)?.memory) ?? [];
-      renderTimeline(state.timeline);
-      renderToolLogs(state.toolLogs);
-      renderContext(state.context);
+      const messages = payload.messages || [];
+      isStreaming = Boolean(payload.isStreaming);
+      sendBtn.disabled = isStreaming;
+      cancelBtn.disabled = !isStreaming;
+      modeSelect.value = payload.mode || "auto";
+      renderMessages(messages);
+      const last = messages.filter((m) => m.role === "assistant").at(-1);
+      renderTimeline((last && last.events) || []);
+      renderToolLogs((last && last.toolLogs) || []);
+    } else if (type === "status") {
+      renderStatus(payload);
     }
   });
 
   vscode.postMessage({ type: "chat:ready" });
-
-  function shouldDisplayEvent(event) {
-    if (state.agentFilter === "all") {
-      return true;
-    }
-    const stageAgent = stageToAgent(event.stage);
-    return stageAgent === state.agentFilter;
-  }
-
-  function stageToAgent(stage) {
-    switch (stage) {
-      case "plan":
-        return "planner";
-      case "code_intel":
-      case "tool":
-      case "sandbox":
-        return "coder";
-      case "summary":
-        return "reviewer";
-      default:
-        return "assistant";
-    }
-  }
-
-  function renderMemoryChart(hits) {
-    if (!memoryCtx) {
-      return;
-    }
-    memoryCtx.clearRect(0, 0, memoryChart.width, memoryChart.height);
-    if (!hits.length) {
-      return;
-    }
-    const topHits = hits.slice(0, 5);
-    const barHeight = memoryChart.height / topHits.length;
-    topHits.forEach((hit, index) => {
-      const width = Math.max(5, Math.min(memoryChart.width, hit.score * memoryChart.width));
-      const y = index * barHeight + barHeight / 4;
-      memoryCtx.fillStyle = "#4caf50";
-      memoryCtx.fillRect(0, y, width, barHeight / 2);
-      memoryCtx.fillStyle = "#ffffff";
-      memoryCtx.font = "11px sans-serif";
-      memoryCtx.fillText(hit.filePath, 4, y + barHeight / 2);
-    });
-  }
 })();

@@ -1,5 +1,14 @@
 {
-  "model": "anthropic/claude-3-5-sonnet",
+  "model": "gpt-oss:20b",
+  "llm": {
+    "provider": "openai-compatible",
+    "baseUrlEnv": "CODEGENI_LLM_BASE_URL",
+    "auth": "oauth2-client-credentials (CODEGENI_LLM_CLIENT_ID / CODEGENI_LLM_CLIENT_SECRET in .env)",
+    "models": {
+      "default": "gpt-oss:20b",
+      "alternative": "qwen3:14b"
+    }
+  },
   "mcp": {
     "codegeni-tools": {
       "type": "http",
@@ -8,11 +17,11 @@
   },
   "brain": {
     "url": "http://localhost:4100/tasks",
-    "workflow": "codegeni-langgraph"
+    "workflow": "eshi"
   },
   "agents": {
     "builder": {
-      "model": "anthropic/claude-3-5-sonnet",
+      "model": "gpt-oss:20b",
       "tools": [
         "read_file",
         "write_file",
@@ -28,8 +37,27 @@
       ]
     },
     "reviewer": {
-      "model": "anthropic/claude-3-5-sonnet",
-      "tools": ["read_file", "codegeni_scan", "git_diff"]
+      "model": "gpt-oss:20b",
+      "tools": [
+        "read_file",
+        "codegeni_scan",
+        "git_diff"
+      ]
+    },
+    "eshi": {
+      "model": "gpt-oss:20b",
+      "tools": [
+        "list_directory",
+        "search_files",
+        "read_file",
+        "find_symbol",
+        "git_status",
+        "git_diff",
+        "codegeni_scan",
+        "edit_file",
+        "write_file",
+        "run_shell"
+      ]
     }
   }
 }

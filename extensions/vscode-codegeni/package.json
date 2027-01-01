@@ -13,12 +13,7 @@
     "AI"
   ],
   "activationEvents": [
-    "onStartupFinished",
-    "onView:codegeniChat",
-    "onCommand:codegeni.chat.open",
-    "onCommand:codegeni.chat.send",
-    "onCommand:codegeni.chat.cancel",
-    "onCommand:codegeni.chat.logout"
+    "onStartupFinished"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -34,12 +29,27 @@
     "views": {
       "codegeni": [
         {
+          "type": "webview",
           "id": "codegeniChat",
-          "name": "CodeGeni Chat"
+          "name": "Eshi Chat"
         }
       ]
     },
     "commands": [
+      {
+        "command": "codegeni.connect",
+        "title": "CodeGeni: Connect to Server",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "codegeni.selectProject",
+        "title": "CodeGeni: Select Server Project",
+        "icon": "$(repo)"
+      },
+      {
+        "command": "codegeni.addProject",
+        "title": "CodeGeni: Add Project to Server from Git"
+      },
       {
         "command": "codegeni.chat.open",
         "title": "CodeGeni: Open Chat",
@@ -47,31 +57,41 @@
       },
       {
         "command": "codegeni.chat.send",
-        "title": "CodeGeni: Send Chat Message",
+        "title": "CodeGeni: Ask Eshi",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "codegeni.chat.cancel",
-        "title": "CodeGeni: Cancel Run",
+        "title": "CodeGeni: Stop Run",
         "icon": "$(debug-stop)"
       },
       {
+        "command": "codegeni.chat.clear",
+        "title": "CodeGeni: Clear Conversation",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "codegeni.chat.logout",
-        "title": "CodeGeni: Clear Stored API Key",
+        "title": "CodeGeni: Clear Stored Access Token",
         "icon": "$(key)"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "codegeni.chat.send",
+          "command": "codegeni.connect",
           "when": "view == codegeniChat",
-          "group": "navigation"
+          "group": "navigation@1"
         },
         {
           "command": "codegeni.chat.cancel",
           "when": "view == codegeniChat",
-          "group": "navigation"
+          "group": "navigation@2"
+        },
+        {
+          "command": "codegeni.chat.clear",
+          "when": "view == codegeniChat",
+          "group": "navigation@3"
         }
       ]
     },
@@ -81,12 +101,7 @@
         "codegeni.brainUrl": {
           "type": "string",
           "default": "http://localhost:4100",
-          "description": "Base URL for the local CodeGeni brain service."
-        },
-        "codegeni.mcpUrl": {
-          "type": "string",
-          "default": "http://localhost:4097",
-          "description": "Base URL for the CodeGeni MCP HTTP server."
+          "description": "Base URL of the CodeGeni brain: http://localhost:4100 locally, or your server, e.g. https://codegeni.solutionmindz.com. For a server, paste its access token into the API Key field in the CodeGeni chat panel."
         },
         "codegeni.chat.mode": {
           "type": "string",
@@ -95,12 +110,12 @@
             "manual"
           ],
           "default": "auto",
-          "description": "Execution mode for plan steps. Manual mode requires user approval before running tools."
+          "description": "auto: Eshi may edit files and run commands. manual: read-only, Eshi proposes changes."
         },
-        "codegeni.chat.streamPollingInterval": {
-          "type": "number",
-          "default": 250,
-          "description": "Polling fallback interval (ms) when streaming is not available."
+        "codegeni.remoteWorkspace": {
+          "type": "string",
+          "default": "",
+          "description": "When using a cloud brain: the project folder name on the server (under its workspaces directory), e.g. \"my-app\". Leave empty to use the local workspace folder."
         }
       }
     }

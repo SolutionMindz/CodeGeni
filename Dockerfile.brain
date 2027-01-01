@@ -1,0 +1,30 @@
+# CodeGeni brain + Eshi agent, for running on a server.
+FROM oven/bun:1-debian
+
+# Tools Eshi commonly runs inside workspaces (git, Python tests/linters, search).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git python3 python3-pip python3-venv ripgrep curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY package.json bun.lock tsconfig.base.json ./
+COPY packages ./packages
+RUN bun install --frozen-lockfile
+
+# CodeGeni's Python analyzers, used by the codegeni_scan tool.
+COPY pyproject.toml README.md ./
+COPY src ./src
+RUN pip install --no-cache-dir --break-system-packages ".[analyzers]" pytest
+
+# The base image's "bun" user is uid/gid 1000, matching the usual first host user,
+# so files Eshi writes under /workspaces stay editable on the host.
+RUN mkdir -p /workspaces && chown bun:bun /workspaces
+USER bun
+ENV CODEGENI_BRAIN_HOST=0.0.0.0 \
+    CODEGENI_BRAIN_PORT=4100 \
+    CODEGENI_WORKSPACES_ROOT=/workspaces \
+    HOME=/home/bun
+
+EXPOSE 4100
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD curl -fsS http://127.0.0.1:4100/health || exit 1
+CMD ["bun", "packages/codegeni-brain/src/server.ts"]
