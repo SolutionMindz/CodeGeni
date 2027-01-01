@@ -1,0 +1,40 @@
+# Deploy main to the edge server after CI passes.
+# The key can only run sm-deploy (forced command on the server); sm-deploy checks
+# health and puts the previous commit back by itself if the new one is unhealthy.
+# Plan: SolutionMindz/Infra docs/woodpecker-pilot-codegeni.md, deploy/README.md
+when:
+  - event: [push, manual]
+    branch: main
+
+depends_on:
+  - ci
+
+steps:
+  - name: deploy
+    image: alpine:3.21
+    environment:
+      SSH_KEY:
+        from_secret: deploy_ssh_key
+      KNOWN_HOSTS:
+        from_secret: edge_known_hosts
+    commands:
+      - apk add -q --no-cache openssh-client
+      - install -m 600 /dev/null /tmp/key
+      - printf '%s\n' "$${SSH_KEY}" > /tmp/key
+      - printf '%s\n' "$${KNOWN_HOSTS}" > /tmp/known_hosts
+      # The step network's gateway is the edge host; its key is pinned under the alias "edge".
+      - HOST=$$(ip route | awk '/^default/ {print $$3}')
+      - ssh -i /tmp/key -o HostKeyAlias=edge -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/known_hosts
+        -o ConnectTimeout=15 sanjeev@"$${HOST}" deploy codegeni "${CI_COMMIT_SHA}" "${CI_PIPELINE_NUMBER}"
+
+  - name: alert
+    image: python:3.12-slim
+    environment:
+      SMTP_URL:
+        from_secret: smtp_url
+      ALERT_TO:
+        from_secret: alert_to
+    commands:
+      - python3 .woodpecker/alert.py
+    when:
+      - status: failure
