@@ -1,0 +1,57 @@
+# CI for every pull request and every push. No secrets here.
+# Images match production (Dockerfile.brain: oven/bun:1-debian).
+# Plan: SolutionMindz/Infra docs/woodpecker-pilot-codegeni.md
+# Steps marked failure: ignore already fail on main; each has an issue, and the PR
+# that fixes it also removes its failure: ignore.
+when:
+  - event: [pull_request, push, manual]
+
+steps:
+  - name: install
+    image: oven/bun:1-debian
+    commands:
+      - bun install --frozen-lockfile
+
+  - name: test
+    image: oven/bun:1-debian
+    commands:
+      - bun test packages
+
+  - name: typecheck # issue #2
+    image: oven/bun:1-debian
+    commands:
+      - bun run typecheck
+    failure: ignore
+
+  - name: lint # issue #3
+    image: oven/bun:1-debian
+    commands:
+      - bun run lint
+    failure: ignore
+
+  - name: python
+    image: python:3.12-slim
+    commands:
+      - pip install -q --root-user-action=ignore ".[analyzers]" pytest
+      - pytest -q
+
+  - name: ruff # issue #4
+    image: python:3.12-slim
+    commands:
+      - pip install -q --root-user-action=ignore ruff
+      - ruff check .
+    failure: ignore
+
+  - name: alert
+    image: python:3.12-slim
+    environment:
+      SMTP_URL:
+        from_secret: smtp_url
+      ALERT_TO:
+        from_secret: alert_to
+    commands:
+      - python3 .woodpecker/alert.py
+    when:
+      - event: push
+        branch: main
+        status: failure
