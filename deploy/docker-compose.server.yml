@@ -12,6 +12,10 @@ services:
     restart: unless-stopped
     init: true
     env_file: ../.env            # CODEGENI_LLM_* and CODEGENI_BRAIN_TOKEN
+    extra_hosts:
+      # LLM over the LAN cable to the RTX, still HTTPS (Infra rtx/llm-tls.sh);
+      # routing falls back to Wi-Fi if the cable is unplugged.
+      - "llm.solutionmindz.com:192.168.1.30"
     volumes:
       - ../workspaces:/workspaces  # projects Eshi may work on: one folder each
     networks:
